@@ -1,0 +1,6 @@
+dataset,gpu,epoca,total_s,throughput_img_s,disco_cpu_s,pcie_s,pcie_rx_kbps,gpu_compute_s,cpu_pct,train_loss,val_top1_acc
+imagenette,NVIDIA GeForce RTX 3090,1,16.3354,579.66,0.2145,0.3216,20.3,12.2305,6.36,2.0336,35.26
+imagenette,NVIDIA GeForce RTX 3090,2,14.7837,640.50,0.2065,0.3175,6.8,10.8414,6.68,1.6008,43.16
+imagenette,NVIDIA GeForce RTX 3090,3,14.8931,635.80,0.2115,0.3231,6.8,10.8292,6.44,1.4499,57.55
+imagenette,NVIDIA GeForce RTX 3090,4,14.6266,647.38,0.2025,0.3158,6.8,10.8429,6.58,1.3406,58.88
+imagenette,NVIDIA GeForce RTX 3090,5,14.7352,642.61,0.2009,0.3109,0.0,10.8776,6.55,1.2562,57.15
