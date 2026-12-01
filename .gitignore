@@ -1,0 +1,19 @@
+# Datasets y archivos comprimidos pesados
+data/
+imagenette2-320/
+*.tgz
+*.tar.gz
+*.zip
+
+# Entornos virtuales de Python
+env_tfg/
+venv/
+.venv/
+
+# Archivos temporales de Python y Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Configuración local de VS Code
+.vscode/
