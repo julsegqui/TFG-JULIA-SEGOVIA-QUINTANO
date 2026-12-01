@@ -1,134 +1,118 @@
+import os
+import time
+import urllib.request
+import tarfile
+import psutil
+import pynvml
 import torch
-import torch.nn as  nn
-import torch.nn.functional as F
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
 
 
-class Bottleneck(nn.Module):
-    expansion = 4
-    def __init__(self, in_channels, out_channels, i_downsample=None, stride=1):
-        super(Bottleneck, self).__init__()
-        
-        self.conv1 = nn.Conv2d(in_channels, out_channels, kernel_size=1, stride=1, padding=0)
-        self.batch_norm1 = nn.BatchNorm2d(out_channels)
-        
-        self.conv2 = nn.Conv2d(out_channels, out_channels, kernel_size=3, stride=stride, padding=1)
-        self.batch_norm2 = nn.BatchNorm2d(out_channels)
-        
-        self.conv3 = nn.Conv2d(out_channels, out_channels*self.expansion, kernel_size=1, stride=1, padding=0)
-        self.batch_norm3 = nn.BatchNorm2d(out_channels*self.expansion)
-        
-        self.i_downsample = i_downsample
-        self.stride = stride
-        self.relu = nn.ReLU()
-        
-    def forward(self, x):
-        identity = x.clone()
-        x = self.relu(self.batch_norm1(self.conv1(x)))
-        
-        x = self.relu(self.batch_norm2(self.conv2(x)))
-        
-        x = self.conv3(x)
-        x = self.batch_norm3(x)
-        
-        #downsample if needed
-        if self.i_downsample is not None:
-            identity = self.i_downsample(identity)
-        #add identity
-        x+=identity
-        x=self.relu(x)
-        
-        return x
+from ResNet import ResNet50
 
-class Block(nn.Module):
-    expansion = 1
-    def __init__(self, in_channels, out_channels, i_downsample=None, stride=1):
-        super(Block, self).__init__()
-       
-
-        self.conv1 = nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, stride=stride, bias=False)
-        self.batch_norm1 = nn.BatchNorm2d(out_channels)
-        self.conv2 = nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, stride=stride, bias=False)
-        self.batch_norm2 = nn.BatchNorm2d(out_channels)
-
-        self.i_downsample = i_downsample
-        self.stride = stride
-        self.relu = nn.ReLU()
-
-    def forward(self, x):
-      identity = x.clone()
-
-      x = self.relu(self.batch_norm2(self.conv1(x)))
-      x = self.batch_norm2(self.conv2(x))
-
-      if self.i_downsample is not None:
-          identity = self.i_downsample(identity)
-      print(x.shape)
-      print(identity.shape)
-      x += identity
-      x = self.relu(x)
-      return x
+if not os.path.exists("./imagenette2-320"):
+    print("Descargando Imagenette (.jpg reales)...")
+    url = "https://s3.amazonaws.com/fast-ai-imageclas/imagenette2-320.tgz"
+    urllib.request.urlretrieve(url, "imagenette2-320.tgz")
+    with tarfile.open("imagenette2-320.tgz", "r:gz") as tar:
+        tar.extractall()
 
 
-        
-        
-class ResNet(nn.Module):
-    def __init__(self, ResBlock, layer_list, num_classes, num_channels=3):
-        super(ResNet, self).__init__()
-        self.in_channels = 64
-        
-        self.conv1 = nn.Conv2d(num_channels, 64, kernel_size=7, stride=2, padding=3, bias=False)
-        self.batch_norm1 = nn.BatchNorm2d(64)
-        self.relu = nn.ReLU()
-        self.max_pool = nn.MaxPool2d(kernel_size = 3, stride=2, padding=1)
-        
-        self.layer1 = self._make_layer(ResBlock, layer_list[0], planes=64)
-        self.layer2 = self._make_layer(ResBlock, layer_list[1], planes=128, stride=2)
-        self.layer3 = self._make_layer(ResBlock, layer_list[2], planes=256, stride=2)
-        self.layer4 = self._make_layer(ResBlock, layer_list[3], planes=512, stride=2)
-        
-        self.avgpool = nn.AdaptiveAvgPool2d((1,1))
-        self.fc = nn.Linear(512*ResBlock.expansion, num_classes)
-        
-    def forward(self, x):
-        x = self.relu(self.batch_norm1(self.conv1(x)))
-        x = self.max_pool(x)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+pynvml.nvmlInit()
+handle = pynvml.nvmlDeviceGetHandleByIndex(0)
 
-        x = self.layer1(x)
-        x = self.layer2(x)
-        x = self.layer3(x)
-        x = self.layer4(x)
-        
-        x = self.avgpool(x)
-        x = x.reshape(x.shape[0], -1)
-        x = self.fc(x)
-        
-        return x
-        
-    def _make_layer(self, ResBlock, blocks, planes, stride=1):
-        ii_downsample = None
-        layers = []
-        
-        if stride != 1 or self.in_channels != planes*ResBlock.expansion:
-            ii_downsample = nn.Sequential(
-                nn.Conv2d(self.in_channels, planes*ResBlock.expansion, kernel_size=1, stride=stride),
-                nn.BatchNorm2d(planes*ResBlock.expansion)
-            )
-            
-        layers.append(ResBlock(self.in_channels, planes, i_downsample=ii_downsample, stride=stride))
-        self.in_channels = planes*ResBlock.expansion
-        
-        for i in range(blocks-1):
-            layers.append(ResBlock(self.in_channels, planes))
-            
-        return nn.Sequential(*layers)
 
-        
-        
-def ResNet50(num_classes, channels=3):
-    return ResNet(Bottleneck, [3,4,6,3], num_classes, channels)
+transform_train = transforms.Compose([
+    transforms.RandomResizedCrop(224),
+    transforms.RandomHorizontalFlip(),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+])
+
+transform_val = transforms.Compose([
+    transforms.Resize(256),
+    transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+])
+
+
+trainset = datasets.ImageFolder(root="./imagenette2-320/train", transform=transform_train)
+valset = datasets.ImageFolder(root="./imagenette2-320/val", transform=transform_val)
+
+trainloader = DataLoader(trainset, batch_size=64, shuffle=True, num_workers=2, pin_memory=True)
+valloader = DataLoader(valset, batch_size=64, shuffle=False, num_workers=2, pin_memory=True)
+
+
+net = ResNet50(num_classes=len(trainset.classes)).to(device)
+criterion = nn.CrossEntropyLoss()
+optimizer = optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4)
+scaler = torch.amp.GradScaler("cuda")
+
+
+EPOCHS = 5
+for epoch in range(1, EPOCHS + 1):
+    net.train()
+    t_disk_cpu, t_pcie, t_gpu = 0.0, 0.0, 0.0
+    cpu_usages, pcie_rx_list = [], []
     
-def ResNet101(num_classes, channels=3):
-    return ResNet(Bottleneck, [3,4,23,3], num_classes, channels)
+    psutil.cpu_percent(interval=None)
+    t_epoch_start = time.perf_counter()
+    t_step_end = time.perf_counter()
 
-def ResNet152(num_classes, channels=3):
-    return ResNet(Bottleneck, [3,8,36,3], num_classes, channels)
+    for inputs, labels in trainloader:
+        # Métrica 1: Tiempo leyendo el .jpg del disco y decodificándolo en CPU
+        t_disk_cpu += time.perf_counter() - t_step_end
+        cpu_usages.append(psutil.cpu_percent(interval=None))
+
+        # Métrica 2: Transferencia por bus PCIe hacia la GPU
+        t0 = time.perf_counter()
+        inputs = inputs.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
+        torch.cuda.synchronize()
+        t_pcie += time.perf_counter() - t0
+        
+        try:
+            pcie_rx_list.append(pynvml.nvmlDeviceGetPcieThroughput(handle, 0))
+        except Exception:
+            pass
+
+        # Métrica 3: Tiempo de cálculo en GPU (Forward + Backward + Update)
+        t1 = time.perf_counter()
+        optimizer.zero_grad()
+        with torch.amp.autocast("cuda"):
+            outputs = net(inputs)
+            loss = criterion(outputs, labels)
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+        torch.cuda.synchronize()
+        t_gpu += time.perf_counter() - t1
+
+        t_step_end = time.perf_counter()
+
+    total_epoch_time = time.perf_counter() - t_epoch_start
+
+    # Métrica 4: Evaluación real (Top-1 Accuracy) en validación con net.eval()
+    net.eval()
+    correct, total = 0, 0
+    with torch.no_grad():
+        for images, labels in valloader:
+            images, labels = images.to(device), labels.to(device)
+            with torch.amp.autocast("cuda"):
+                outputs = net(images)
+            _, predicted = torch.max(outputs, 1)
+            total += labels.size(0)
+            correct += (predicted == labels).sum().item()
+
+    val_acc = 100.0 * correct / total
+    avg_cpu = sum(cpu_usages) / len(cpu_usages)
+    avg_pcie_rx = sum(pcie_rx_list) / len(pcie_rx_list) if pcie_rx_list else 0
+
+    print(f"Época [{epoch}/{EPOCHS}] | Total: {total_epoch_time:.2f}s | "
+          f"Disco/CPU: {t_disk_cpu:.2f}s | PCIe: {t_pcie:.2f}s ({avg_pcie_rx:.0f} KB/s) | "
+          f"GPU: {t_gpu:.2f}s | CPU: {avg_cpu:.1f}% | Val Top-1: {val_acc:.2f}%")
